@@ -41,6 +41,9 @@ pub struct Pitch {
 ///   neutral tone, and `r` is erhua 儿. Tone sandhi treats each reading's
 ///   stretch as one word, so give one reading per word: 不 + 一样 lets
 ///   不一样 be bù yíyàng, and 小 + 老鼠 keeps xiǎo before láoshǔ.
+/// * espeak languages: one word's phones, whitespace-separated labels with
+///   stress on the vowel (`ɹ ˈɛ d` for past-tense "read"). The rest of the
+///   utterance, and connected-speech rules on the word itself, are as usual.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Reading {
     pub start: usize,

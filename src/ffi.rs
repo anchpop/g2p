@@ -43,6 +43,16 @@ pub struct espeak_EVENT {
     _private: [u8; 0],
 }
 
+/// One supplied pronunciation: the word spanning characters
+/// `[start, end)` of the text, in phoneme mnemonics; `used` is set by espeak.
+#[repr(C)]
+pub struct WORD_PRONUNCIATION {
+    pub start: c_int,
+    pub end: c_int,
+    pub phonemes: *const c_char,
+    pub used: c_int,
+}
+
 pub type espeak_ng_ERROR_CONTEXT = *mut c_void;
 pub type SynthCallback = unsafe extern "C" fn(*mut c_short, c_int, *mut espeak_EVENT) -> c_int;
 pub type PhonemeCallback = unsafe extern "C" fn(*const c_char) -> c_int;
@@ -62,6 +72,10 @@ unsafe extern "C" {
         phoneme_mode: c_int,
         sink: unsafe extern "C" fn(c_int, c_int, c_int, c_int, c_int),
     ) -> *const c_char;
+    /// `mnemonic\tIPA` per line for each phoneme of the current table.
+    pub fn GetPhonemeInventory() -> *const c_char;
+    /// Supplied word pronunciations for the next synthesis (translateword.h).
+    pub fn SetWordPronunciations(words: *mut WORD_PRONUNCIATION, count: c_int);
     pub fn espeak_ng_SetVoiceByName(name: *const c_char) -> Status;
     pub fn espeak_ng_SetVoiceByProperties(voice_selector: *mut espeak_VOICE) -> Status;
     pub fn espeak_ng_GetStatusCodeMessage(status: Status, buffer: *mut c_char, length: usize);

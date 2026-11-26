@@ -5,7 +5,7 @@ use crate as g2p;
 use g2p::{Stress, phonemize_espeak};
 
 fn bare(text: &str, voice: &str) -> Vec<String> {
-    phonemize_espeak(text, voice)
+    phonemize_espeak(text, voice, &[])
         .unwrap()
         .phonemes
         .iter()
@@ -28,7 +28,7 @@ fn french_liaison_is_phrase_level() {
 fn french_liaison_consonant_belongs_to_its_own_word() {
     // The /z/ of "les amis" is the latent final consonant of "les", so it
     // ends that word's span instead of starting the next one.
-    let r = phonemize_espeak("les amis", "fr-fr").unwrap();
+    let r = phonemize_espeak("les amis", "fr-fr", &[]).unwrap();
     let words: Vec<String> = r
         .word_spans
         .iter()
@@ -39,7 +39,7 @@ fn french_liaison_consonant_belongs_to_its_own_word() {
 
 #[test]
 fn raw_keeps_boundaries_and_stress() {
-    let r = phonemize_espeak("on est là", "fr-fr").unwrap();
+    let r = phonemize_espeak("on est là", "fr-fr", &[]).unwrap();
     assert!(r.raw.contains(' '), "{:?}", r.raw);
     assert!(r.raw.contains('ˈ'), "{:?}", r.raw);
     assert!(!r.raw.contains('\n'));
@@ -59,7 +59,7 @@ fn leading_dash_is_text_not_options() {
 fn commas_do_not_split_an_utterance() {
     // espeak emits one line per clause; the crate joins them back into one
     // utterance, so a comma sentence yields one result, not two.
-    let r = phonemize_espeak("Oui, bien sûr.", "fr-fr").unwrap();
+    let r = phonemize_espeak("Oui, bien sûr.", "fr-fr", &[]).unwrap();
     assert!(r.word_spans.len() >= 3, "{r:?}");
 }
 
@@ -77,7 +77,7 @@ fn empty_and_punctuation_only_input_is_ok() {
 #[test]
 fn unknown_voice_is_an_error() {
     assert!(matches!(
-        phonemize_espeak("hello", "xx-nope"),
+        phonemize_espeak("hello", "xx-nope", &[]),
         Err(g2p::Error::UnknownVoice(_))
     ));
     // And the engine still works afterwards.
@@ -86,10 +86,10 @@ fn unknown_voice_is_an_error() {
 
 #[test]
 fn switching_voices_leaves_no_state_behind() {
-    let a1 = phonemize_espeak("Je ne sais pas.", "fr-fr").unwrap();
-    let _ = phonemize_espeak("I don't know.", "en-us").unwrap();
-    let _ = phonemize_espeak("Я не знаю.", "ru").unwrap();
-    let a2 = phonemize_espeak("Je ne sais pas.", "fr-fr").unwrap();
+    let a1 = phonemize_espeak("Je ne sais pas.", "fr-fr", &[]).unwrap();
+    let _ = phonemize_espeak("I don't know.", "en-us", &[]).unwrap();
+    let _ = phonemize_espeak("Я не знаю.", "ru", &[]).unwrap();
+    let a2 = phonemize_espeak("Je ne sais pas.", "fr-fr", &[]).unwrap();
     assert_eq!(a1, a2);
 }
 
@@ -97,7 +97,7 @@ fn switching_voices_leaves_no_state_behind() {
 fn language_switch_markers_do_not_leak_letters() {
     // A loanword makes espeak switch voices mid-sentence and bracket it as
     // "(en)…(fr)"; neither the parentheses nor the codes may become tokens.
-    let r = phonemize_espeak("le football", "fr-fr").unwrap();
+    let r = phonemize_espeak("le football", "fr-fr", &[]).unwrap();
     assert!(
         !r.phonemes
             .iter()
@@ -117,10 +117,11 @@ fn russian_palatalization_is_one_token() {
 fn mandarin_has_tones() {
     // Tone marks come from the pitch pass the CLI runs; the shortcut
     // `espeak_TextToPhonemes` API would miss tone sandhi.
-    // This unsupported raw eSpeak route emits inline tone digits. Production
-    // Mandarin uses the dedicated backend and a separate tone field.
+    // This unsupported raw eSpeak route emits inline IPA tone letters (since
+    // upstream #2542). Production Mandarin uses the dedicated backend and a
+    // separate tone field.
     let raw = g2p::phonemize_espeak_raw("你好", "cmn").unwrap();
-    assert!(raw.chars().any(|c| c.is_ascii_digit()), "{raw:?}");
+    assert!(raw.chars().any(|c| "˥˦˧˨˩".contains(c)), "{raw:?}");
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn requested_words_use_merged_inventory() {
         ("es-419", "ella", "ʝ"),
         ("es-419", "ayer", "ʝ"),
     ] {
-        let p = phonemize_espeak(text, voice).unwrap();
+        let p = phonemize_espeak(text, voice, &[]).unwrap();
         assert!(
             p.phonemes.iter().any(|p| p.as_str() == unit),
             "{voice} {text}: {p:?}, expected {unit}"
@@ -211,14 +212,14 @@ fn requested_words_use_merged_inventory() {
 
 #[test]
 fn source_artifacts_are_fixed_and_digits_are_preserved() {
-    let fa = phonemize_espeak("قهوه", "fa").unwrap();
+    let fa = phonemize_espeak("قهوه", "fa", &[]).unwrap();
     assert_eq!(fa.raw, "qˈahveː");
     assert_eq!(
         fa.phonemes.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
         ["q", "a", "h", "v", "eː"]
     );
     // Final рь is a soft r, not r plus a vowel.
-    let ru = phonemize_espeak("царь", "ru").unwrap();
+    let ru = phonemize_espeak("царь", "ru", &[]).unwrap();
     assert_eq!(ru.raw, "tsˈɑrʲ");
     assert_eq!(
         ru.phonemes.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
@@ -229,15 +230,15 @@ fn source_artifacts_are_fixed_and_digits_are_preserved() {
 
 #[test]
 fn actual_phone_and_word_boundaries_protect_clusters_and_onsets() {
-    let p = phonemize_espeak("cat ship", "en-us").unwrap();
+    let p = phonemize_espeak("cat ship", "en-us", &[]).unwrap();
     assert!(!p.phonemes.iter().any(|p| p.as_str() == "tʃ"), "{p:?}");
-    let p = phonemize_espeak("cats", "en-us").unwrap();
+    let p = phonemize_espeak("cats", "en-us", &[]).unwrap();
     assert!(!p.phonemes.iter().any(|p| p.as_str() == "ts"), "{p:?}");
     for word in ["mirror", "hero"] {
-        let p = phonemize_espeak(word, "en-us").unwrap();
+        let p = phonemize_espeak(word, "en-us", &[]).unwrap();
         assert!(!p.phonemes.iter().any(|p| p.as_str() == "ɪɹ"), "{p:?}");
     }
-    let p = phonemize_espeak("day my. Boy now!", "en-us").unwrap();
+    let p = phonemize_espeak("day my. Boy now!", "en-us", &[]).unwrap();
     assert_eq!(p.word_spans.len(), 4, "{p:?}");
     let mut end = 0;
     for (start, next) in p.word_spans {
@@ -281,7 +282,7 @@ fn explicit_ipa_ties_remain_inside_affricate_tokens() {
         ),
         ("ps", "چای", vec!["t͡ʃ", "aː", "iː"]),
     ] {
-        let p = phonemize_espeak(text, voice).unwrap();
+        let p = phonemize_espeak(text, voice, &[]).unwrap();
         assert_eq!(
             p.phonemes.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
             expected,
@@ -304,7 +305,7 @@ fn typed_languages_replay_the_corresponding_engine_output() {
     ] {
         assert_eq!(
             phonemize(language, text).unwrap(),
-            phonemize_espeak(text, voice).unwrap()
+            phonemize_espeak(text, voice, &[]).unwrap()
         );
     }
 }
@@ -325,7 +326,7 @@ fn every_mapping_is_reachable() {
         selections.push(language);
         assert_eq!(
             g2p::phonemize(language, "").unwrap(),
-            phonemize_espeak("", voice).unwrap()
+            phonemize_espeak("", voice, &[]).unwrap()
         );
     }
 }
@@ -381,7 +382,7 @@ fn cantonese_and_vietnamese_tones_are_aligned_metadata() {
 
 /// Phones with ` | ` between words, for readable expectations.
 fn words(text: &str, voice: &str) -> String {
-    let p = phonemize_espeak(text, voice).unwrap();
+    let p = phonemize_espeak(text, voice, &[]).unwrap();
     p.word_spans
         .iter()
         .map(|&(start, end)| p.phonemes[start..end].join(" "))

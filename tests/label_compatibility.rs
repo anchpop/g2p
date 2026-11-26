@@ -3,8 +3,8 @@
 use std::path::Path;
 use xxhash_rust::xxh3::Xxh3;
 
-const REVIEWED_VERSION: &str = "0.8.0";
-const REVIEWED_SOURCE_DIGEST: &str = "5c45d31ccf195ce4";
+const REVIEWED_VERSION: &str = "0.9.0";
+const REVIEWED_SOURCE_DIGEST: &str = "513c57ef4958c4a4";
 
 fn label_source_digest(root: &Path) -> String {
     // Include all files, not just Rust: Mandarin weights/vocabulary are label

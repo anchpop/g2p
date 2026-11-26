@@ -80,6 +80,15 @@ Use `Phonemized::from_words` for already-typed words. Both constructors live in
 **Raw-voice and Hindi-version API knobs are removed.** Hindi uses the
 pronunciation rules described below.
 
+**0.9 rebases the fork onto upstream espeak-ng (2026-11-25 master) and
+adds readings for espeak languages.** The fork keeps the 2026-01 Portuguese
+update that upstream reverted, which our labels are built on. On 15,000 pack
+sentences per voice, labels changed only where a rule spells a long vowel
+that the old mnemonic encoder dropped: Italian -ii past forms (sentii
+`i i j` → `iː j`, 9 sentences) and European Portuguese às (`ɐ ɐ` → `ɐː`,
+39); English, German, French, Russian, both Spanishes and Brazilian
+Portuguese are byte-identical.
+
 **0.5 makes g2p the owner of pronunciation normalization.** Consumers use the
 returned phones directly. English exact `ɐ`/`ᵻ` become `ə`; French loanword
 vowels use the French inventory (including removal of listed vowel lengths);
@@ -287,13 +296,13 @@ This is deterministic sandhi, not prosodic inference. Pinyin and `raw` retain
 lexical tones. Text with digits, Latin letters, or characters outside the
 dictionary is refused rather than labeled with a hole.
 
-### Supplied readings (Japanese and Mandarin)
+### Supplied readings (Japanese, Mandarin, espeak languages)
 
-Both languages guess the pronunciation of ambiguous text from context, and a
+These languages guess the pronunciation of ambiguous text from context, and a
 caller often knows better: it shows the learner a reading, or the text is one
 word with no context at all (方: かた or ほう?). `phonemize_with` takes
 `Hints { readings, .. }`: `Reading { start, end, reading }` items over byte
-ranges of the text, and returns labels that agree with every one of them, or
+ranges of the text, and returns labels that honor every one of them, or
 an error. Text
 outside the readings is predicted as before, and with no readings the result
 is exactly `phonemize`'s.
@@ -320,6 +329,20 @@ is exactly `phonemize`'s.
   dictionary lacks that takes in okurigana and has an おう or えい, because
   it does not say whether that is one long vowel or two
   (`japanese_reading_vowel_length`).
+* **espeak languages** (English heteronyms: read, lead, tear, record): the
+  word's phones in label notation, whitespace-separated, stress marked on the
+  vowel as in `Phonemized::from_ipa_tokens` (`ɹ ˈɛ d`, `ɹ ˈɛ k ɚ d`). The
+  range must be exactly one of espeak's words. espeak pronounces that word
+  as if its dictionary listed it so (each label spelled as the voice's first
+  phoneme that renders as it), and computes everything else as usual: the
+  other words, stress across the clause, and the phoneme-list rules, so
+  connected-speech processes such as flapping still apply to the word. A
+  dictionary phrase that already says the word this way is kept with its
+  own stress (wind up, in a row). Refused: a range that is not one espeak
+  word, or inside a phrase that says it differently (`reading_not_a_word`); a phone outside the
+  label inventory (`UnknownPhoneme`) or that the voice has no phoneme for
+  (`reading_unsayable`); an empty reading or a range off a character
+  boundary (`reading_invalid`).
 
 On Yap's packs (2026-10-25, every displayed reading passed in): Mandarin
 agrees on all 1,484,059 characters, 17 of 191,185 sentences refused for an

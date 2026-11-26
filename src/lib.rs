@@ -120,8 +120,8 @@ pub enum Error {
 /// the text is one utterance.
 ///
 /// Thread-safe (espeak-ng has global state; calls serialize on a lock).
-fn phonemize_espeak(text: &str, voice: &str) -> Result<Phonemized, Error> {
-    let (trace, language) = phonemize_espeak_traces(text, voice)?;
+fn phonemize_espeak(text: &str, voice: &str, readings: &[Reading]) -> Result<Phonemized, Error> {
+    let (trace, language) = phonemize_espeak_traces(text, voice, readings)?;
     let (parsed, offsets) = parse::parse_framed_with_offsets(&trace.framed, &language);
     let boundaries: Vec<_> = text
         .char_indices()
@@ -227,18 +227,40 @@ fn espeak_phonemized(
 /// Just espeak's IPA string for `text` (clauses joined with single spaces).
 #[cfg(test)]
 fn phonemize_espeak_raw(text: &str, voice: &str) -> Result<String, Error> {
-    Ok(phonemize_espeak_traces(text, voice)?.0.raw)
+    Ok(phonemize_espeak_traces(text, voice, &[])?.0.raw)
 }
 
-fn phonemize_espeak_traces(text: &str, voice: &str) -> Result<(Clause, String), Error> {
+fn phonemize_espeak_traces(
+    text: &str,
+    voice: &str,
+    readings: &[Reading],
+) -> Result<(Clause, String), Error> {
     let mut guard = engine()?;
     let engine = guard.as_mut().expect("engine() initializes the engine");
     engine.select_voice(voice)?;
+    let pronunciations = engine.word_pronunciations(text, readings)?;
+    let mut words: Vec<_> = pronunciations
+        .iter()
+        .map(|(start, end, phonemes)| ffi::WORD_PRONUNCIATION {
+            start: *start,
+            end: *end,
+            phonemes: phonemes.as_ptr(),
+            used: 0,
+        })
+        .collect();
     let flat: String = text
         .chars()
         .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
         .collect();
-    let clauses = engine.synth(&flat)?;
+    let clauses = engine.synth(&flat, &mut words)?;
+    if let Some((reading, _)) = readings.iter().zip(&words).find(|(_, word)| word.used == 0) {
+        // The range is not one of espeak's words (or a dictionary phrase
+        // consumed it with its neighbor).
+        return Err(Error::Unlabelable(format!(
+            "reading_not_a_word:{}..{}",
+            reading.start, reading.end
+        )));
+    }
     let mut trace = Clause::default();
     for clause in clauses {
         if !trace.framed.is_empty() {
@@ -298,9 +320,9 @@ pub fn phonemize(language: Language, text: &str) -> Result<Phonemized, Error> {
 /// A language that cannot use a kind of hint refuses it rather than ignore it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Hints<'a> {
-    /// Pronunciations to use rather than predict: the result agrees with
-    /// every reading or is an error. Japanese and Simplified Mandarin only;
-    /// elsewhere the spelling already determines the pronunciation.
+    /// Pronunciations to use rather than predict (see [`Reading`] for each
+    /// language's format). Japanese, Simplified Mandarin and the espeak
+    /// languages; a reading that cannot be honored is an error.
     pub readings: &'a [Reading],
     /// The text's words, as `[start, end)` byte ranges in order, not
     /// overlapping; text between them must be unspoken (whitespace,
@@ -343,7 +365,12 @@ pub fn phonemize_with(language: Language, text: &str, hints: &Hints) -> Result<P
         }
     }
 
-    if !readings.is_empty() && !matches!(source, LabelSource::Mandarin | LabelSource::Japanese) {
+    if !readings.is_empty()
+        && !matches!(
+            source,
+            LabelSource::Mandarin | LabelSource::Japanese | LabelSource::Espeak
+        )
+    {
         return Err(Error::Unlabelable(format!("readings_unsupported:{lang}")));
     }
     if !words.is_empty() {
@@ -354,7 +381,7 @@ pub fn phonemize_with(language: Language, text: &str, hints: &Hints) -> Result<P
     }
 
     let mut result = match source {
-        LabelSource::Espeak => phonemize_espeak(text, engine_voice(language)),
+        LabelSource::Espeak => phonemize_espeak(text, engine_voice(language), readings),
         LabelSource::Hindi => hindi_phonemized(hindi::phonemize(text)?),
         LabelSource::Mandarin => mandarin_phonemized(mandarin::phonemize(text, readings)?, text),
         #[cfg(feature = "japanese")]
@@ -535,6 +562,8 @@ fn hindi_phonemized(words: Vec<hindi::Word>) -> Result<Phonemized, Error> {
 struct Engine {
     voice: Option<String>,
     language: String,
+    /// Per voice, the mnemonic espeak spells each phoneme label with.
+    inventories: std::collections::HashMap<String, std::collections::HashMap<Phoneme, String>>,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -666,6 +695,7 @@ impl Engine {
         Ok(Engine {
             voice: None,
             language: String::new(),
+            inventories: Default::default(),
         })
     }
 
@@ -713,9 +743,91 @@ impl Engine {
         Ok(())
     }
 
-    fn synth(&mut self, text: &str) -> Result<Vec<Clause>, Error> {
+    /// The selected voice's phoneme labels, each with the mnemonic of the
+    /// first engine phoneme that renders as exactly that label.
+    fn inventory(&mut self) -> &std::collections::HashMap<Phoneme, String> {
+        let voice = self.voice.clone().expect("a voice is selected");
+        let language = &self.language;
+        self.inventories.entry(voice).or_insert_with(|| {
+            // SAFETY: under the engine lock; the engine owns the static buffer
+            // and we copy it out immediately.
+            let listing = unsafe { CStr::from_ptr(ffi::GetPhonemeInventory()) }
+                .to_string_lossy()
+                .into_owned();
+            let mut inventory = std::collections::HashMap::new();
+            for line in listing.lines() {
+                let Some((mnemonic, ipa)) = line.split_once('\t') else {
+                    continue;
+                };
+                if let [phone] = parse::parse_framed_with_offsets(ipa, language)
+                    .0
+                    .phonemes
+                    .as_slice()
+                    && let Ok(phoneme) = phone.parse()
+                {
+                    inventory
+                        .entry(phoneme)
+                        .or_insert_with(|| mnemonic.to_owned());
+                }
+            }
+            inventory
+        })
+    }
+
+    /// Each reading as an espeak word pronunciation: its character range of
+    /// `text` and its phones in the selected voice's mnemonics.
+    fn word_pronunciations(
+        &mut self,
+        text: &str,
+        readings: &[Reading],
+    ) -> Result<Vec<(i32, i32, CString)>, Error> {
+        let inventory = self.inventory();
+        readings
+            .iter()
+            .map(|reading| {
+                let invalid = || {
+                    Error::Unlabelable(format!(
+                        "reading_invalid:{}..{}",
+                        reading.start, reading.end
+                    ))
+                };
+                let chars = |byte| Some(text.get(..byte)?.chars().count() as i32);
+                let (start, end) = (
+                    chars(reading.start).ok_or_else(invalid)?,
+                    chars(reading.end).ok_or_else(invalid)?,
+                );
+                let mut mnemonics = Vec::new();
+                for token in reading.reading.split_whitespace() {
+                    let (stress, phone) = match token.chars().next() {
+                        Some('ˈ') => ("'", &token['ˈ'.len_utf8()..]),
+                        Some('ˌ') => (",", &token['ˌ'.len_utf8()..]),
+                        _ => ("", token),
+                    };
+                    let phoneme: Phoneme = phone.parse()?;
+                    let mnemonic = inventory
+                        .get(&phoneme)
+                        .ok_or_else(|| Error::Unlabelable(format!("reading_unsayable:{phone}")))?;
+                    mnemonics.push(format!("{stress}{mnemonic}"));
+                }
+                if start >= end || mnemonics.is_empty() {
+                    return Err(invalid());
+                }
+                let phonemes = CString::new(mnemonics.join("|")).map_err(|_| Error::NulByte)?;
+                Ok((start, end, phonemes))
+            })
+            .collect()
+    }
+
+    fn synth(
+        &mut self,
+        text: &str,
+        words: &mut [ffi::WORD_PRONUNCIATION],
+    ) -> Result<Vec<Clause>, Error> {
         let c_text = CString::new(text).map_err(|_| Error::NulByte)?;
         CLAUSES.with(|c| c.borrow_mut().clear());
+        // SAFETY: `words` and the strings it points to outlive the synthesis;
+        // the engine forgets them again below.
+        unsafe { ffi::SetWordPronunciations(words.as_mut_ptr(), words.len() as i32) };
         // SAFETY: `size` includes the terminating NUL as the API requires;
         // callbacks were registered in `init`.
         let st = unsafe {
@@ -730,6 +842,8 @@ impl Engine {
                 std::ptr::null_mut(),
             )
         };
+        // SAFETY: plain C call; clears the pointer set above.
+        unsafe { ffi::SetWordPronunciations(std::ptr::null_mut(), 0) };
         if st != ffi::ENS_OK {
             return Err(Error::Synth(ffi::status_message(st)));
         }
