@@ -275,7 +275,7 @@ fn vowel_unit(unit: &str, language: &str) -> bool {
             "de" => matches!(unit, "aɪ" | "aʊ" | "ɔʏ" | "ɔø"),
             "pt-br" => matches!(
                 unit,
-                "aʊ" | "eɪ" | "oʊ" | "aɪ" | "ɐ̃ʊ̃" | "ɐ̃ɪ̃" | "ɐ̃j" | "õɪ̃" | "ũɪ̃"
+                "aʊ" | "eɪ" | "oʊ" | "aɪ" | "eʊ" | "ɛʊ" | "iʊ" | "oɪ" | "ɔɪ" | "uɪ" | "ɛɪ" | "ɔʊ" | "uʊ" | "ɐ̃ʊ̃" | "ɐ̃ɪ̃" | "ɐ̃j" | "õɪ̃" | "ũɪ̃"
             ),
             "cs" => matches!(unit, "eɪ" | "oʊ" | "aʊ"),
             _ => false,
@@ -323,16 +323,24 @@ fn merge_units(p: Parsed, origins: &[Origin]) -> (Parsed, Vec<(usize, usize)>) {
                 let a = &origins[i];
                 let b = &origins[last];
                 let right = &p.phonemes[last];
-                let joined = p.phonemes[i..=last].concat();
                 let same_phone = a.phone == b.phone;
                 // espeak spells more/ear as separate vowel + r phones and
                 // mãe as ɐ̃ + j. Merge only a coda, never before another vowel
                 // (mirror/hero). The trace has no full syllabification, so
                 // this conservative exception intentionally misses some cases.
                 let coda = i + 2 == end || !starts_with_vowel(&p.phonemes[i + 2]);
+                // Brazilian coda l is the offglide the diphthong phonemes
+                // spell ʊ (mal aʊ); after ɔ and u espeak has no diphthong
+                // phoneme and writes w (sol ɔ + w). One spelling for both.
+                let l_glide = coda && a.language == "pt-br" && right == "w" && !tied;
+                let joined = if l_glide {
+                    format!("{}ʊ", p.phonemes[i])
+                } else {
+                    p.phonemes[i..=last].concat()
+                };
                 let cross_phone = coda
                     && ((english(&a.language) && right == "ɹ")
-                        || (a.language == "pt-br" && joined == "ɐ̃j"));
+                        || (a.language == "pt-br" && (joined == "ɐ̃j" || l_glide)));
                 if a.barrier == b.barrier
                     && a.language == b.language
                     && ((same_phone && affricate(&unit, right))
@@ -479,7 +487,7 @@ mod framed_tests {
             ("de", vec!["aɪ", "aʊ", "ɔʏ", "ɔø"]),
             (
                 "pt-br",
-                vec!["aʊ", "eɪ", "oʊ", "aɪ", "ɐ̃ʊ̃", "ɐ̃ɪ̃", "ɐ̃j", "õɪ̃", "ũɪ̃"],
+                vec!["aʊ", "eɪ", "oʊ", "aɪ", "eʊ", "ɛʊ", "iʊ", "oɪ", "ɔɪ", "uɪ", "ɛɪ", "ɔʊ", "uʊ", "ɐ̃ʊ̃", "ɐ̃ɪ̃", "ɐ̃j", "õɪ̃", "ũɪ̃"],
             ),
             ("cs", vec!["eɪ", "oʊ", "aʊ"]),
         ];
