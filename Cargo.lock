@@ -497,6 +497,7 @@ dependencies = [
  "jpreprocess",
  "jpreprocess-core",
  "jpreprocess-dictionary",
+ "jpreprocess-njd",
  "libc",
  "serde",
  "serde_json",

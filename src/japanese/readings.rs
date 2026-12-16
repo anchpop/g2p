@@ -358,7 +358,7 @@ pub(super) fn resolve(
         .map_err(|e| Error::Synth(format!("jpreprocess: {e}")))?;
     repair(&mut njd);
     if readings.is_empty() {
-        njd.preprocess();
+        super::accents::preprocess(&mut njd);
         return Ok((njd, false));
     }
     let mut readings: Vec<_> = readings.iter().collect();
@@ -388,14 +388,14 @@ pub(super) fn resolve(
         let mut preprocessed = NJD {
             nodes: njd.nodes.clone(),
         };
-        preprocessed.preprocess();
+        super::accents::preprocess(&mut preprocessed);
         let wrong = mismatches(text, &preprocessed, &readings, &forced)?;
         if wrong.is_empty() {
             return Ok((preprocessed, !forced.is_empty()));
         }
         forced.extend(patch(engine, text, &mut njd, &wrong, use_dictionary)?);
     }
-    njd.preprocess();
+    super::accents::preprocess(&mut njd);
     match mismatches(text, &njd, &readings, &forced)?.first() {
         None => Ok((njd, !forced.is_empty())),
         Some(mismatch) => Err(Error::Unlabelable(format!(

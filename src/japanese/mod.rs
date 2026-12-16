@@ -27,6 +27,7 @@ use crate::{Error, Pitch, Reading};
 use jpreprocess::{JPreprocess, SystemDictionaryConfig, kind::JPreprocessDictionaryKind};
 use std::sync::OnceLock;
 
+mod accents;
 mod readings;
 
 pub use g2p_types::japanese::Labels;
