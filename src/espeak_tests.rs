@@ -467,3 +467,41 @@ fn acronyms_and_capital_words() {
     assert_eq!(words("YES", "en-us"), "j ɛ s");
     assert_eq!(words("brochure", "en-us"), "b ɹ oʊ ʃ ʊɹ");
 }
+
+#[test]
+fn stress_marks_one_vowel_of_a_hiatus() {
+    // gehen is ge-hen and día is dí-a: the second vowel is its own syllable.
+    for (text, voice, stress) in [
+        ("gehen", "de", vec![0, 1, 0, 0]),
+        ("día", "es-419", vec![0, 1, 0]),
+        ("стоит", "ru", vec![0, 0, 0, 1, 0]),
+    ] {
+        let p = phonemize_espeak(text, voice, &[]).unwrap();
+        let got: Vec<_> = p.stress.iter().map(|s| s.code()).collect();
+        assert_eq!(got, stress, "{text}");
+    }
+}
+
+#[test]
+fn readings_are_said_as_written() {
+    // Russian ʌ is two engine phonemes; the first becomes a before the
+    // stress, the other stays ʌ.
+    for (word, reading) in [("потом", "p ʌ t ˈo m"), ("воды", "v ʌ d ˈɨ"), ("дорога", "d ʌ r ʌ ɡ ˈɑ")] {
+        let readings = [crate::Reading { start: 0, end: word.len(), reading: reading.to_owned() }];
+        let p = phonemize_espeak(word, "ru", &readings).unwrap();
+        let said: Vec<_> = p
+            .phonemes
+            .iter()
+            .zip(&p.stress)
+            .map(|(phoneme, stress)| {
+                let mark = match stress {
+                    Stress::Primary => "ˈ",
+                    Stress::Secondary => "ˌ",
+                    Stress::None => "",
+                };
+                format!("{mark}{}", phoneme.as_str())
+            })
+            .collect();
+        assert_eq!(said.join(" "), reading, "{word}");
+    }
+}

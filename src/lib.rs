@@ -121,7 +121,86 @@ pub enum Error {
 ///
 /// Thread-safe (espeak-ng has global state; calls serialize on a lock).
 fn phonemize_espeak(text: &str, voice: &str, readings: &[Reading]) -> Result<Phonemized, Error> {
-    let (trace, language) = phonemize_espeak_traces(text, voice, readings)?;
+    let mut result = phonemize_espeak_once(text, voice, readings, &[])?;
+    if readings.is_empty() {
+        return Ok(result);
+    }
+    // A label can be several engine phonemes, and an engine phoneme's program
+    // can render it as another label in context. Where a reading's phone came
+    // out as a different one, try the label's other engine phonemes and keep
+    // the first that is said as asked. A phone none of them says as asked
+    // (connected speech changed it) keeps the first.
+    let wanted: Vec<Vec<&str>> = readings
+        .iter()
+        .map(|r| {
+            r.reading
+                .split_whitespace()
+                .map(|t| t.trim_start_matches(['ˈ', 'ˌ']))
+                .collect()
+        })
+        .collect();
+    let said = |p: &Phonemized, r: &Reading| -> Vec<String> {
+        p.phonemes
+            .iter()
+            .zip(&p.phoneme_text_spans)
+            .filter(|&(_, &(start, end))| start < r.end && end > r.start)
+            .map(|(phoneme, _)| phoneme.as_str().to_owned())
+            .collect()
+    };
+    let mismatches = |p: &Phonemized| -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (i, r) in readings.iter().enumerate() {
+            let said = said(p, r);
+            if said.len() == wanted[i].len() {
+                out.extend((0..said.len()).filter(|&k| said[k] != wanted[i][k]).map(|k| (i, k)));
+            }
+        }
+        out
+    };
+    let mut choices: Vec<Vec<usize>> = wanted.iter().map(|w| vec![0; w.len()]).collect();
+    let mut open = mismatches(&result);
+    // More alternatives than any label has engine phonemes.
+    for alternative in 1..8 {
+        if open.is_empty() {
+            break;
+        }
+        let mut trial = choices.clone();
+        for &(i, k) in &open {
+            trial[i][k] = alternative;
+        }
+        let Ok(candidate) = phonemize_espeak_once(text, voice, readings, &trial) else {
+            break;
+        };
+        let still = mismatches(&candidate);
+        let before = mismatches(&result).len();
+        // Keep the choices that fixed their phone, if nothing else broke.
+        let fixed: Vec<_> = open.iter().copied().filter(|m| !still.contains(m)).collect();
+        if !fixed.is_empty() {
+            for &(i, k) in &fixed {
+                choices[i][k] = alternative;
+            }
+            if let Ok(kept) = phonemize_espeak_once(text, voice, readings, &choices)
+                && mismatches(&kept).len() < before
+            {
+                result = kept;
+            } else {
+                for &(i, k) in &fixed {
+                    choices[i][k] = 0;
+                }
+            }
+        }
+        open = mismatches(&result);
+    }
+    Ok(result)
+}
+
+fn phonemize_espeak_once(
+    text: &str,
+    voice: &str,
+    readings: &[Reading],
+    choices: &[Vec<usize>],
+) -> Result<Phonemized, Error> {
+    let (trace, language) = phonemize_espeak_traces(text, voice, readings, choices)?;
     let (parsed, offsets) = parse::parse_framed_with_offsets(&trace.framed, &language);
     let boundaries: Vec<_> = text
         .char_indices()
@@ -227,18 +306,19 @@ fn espeak_phonemized(
 /// Just espeak's IPA string for `text` (clauses joined with single spaces).
 #[cfg(test)]
 fn phonemize_espeak_raw(text: &str, voice: &str) -> Result<String, Error> {
-    Ok(phonemize_espeak_traces(text, voice, &[])?.0.raw)
+    Ok(phonemize_espeak_traces(text, voice, &[], &[])?.0.raw)
 }
 
 fn phonemize_espeak_traces(
     text: &str,
     voice: &str,
     readings: &[Reading],
+    choices: &[Vec<usize>],
 ) -> Result<(Clause, String), Error> {
     let mut guard = engine()?;
     let engine = guard.as_mut().expect("engine() initializes the engine");
     engine.select_voice(voice)?;
-    let pronunciations = engine.word_pronunciations(text, readings)?;
+    let pronunciations = engine.word_pronunciations(text, readings, choices)?;
     let mut words: Vec<_> = pronunciations
         .iter()
         .map(|(start, end, phonemes)| ffi::WORD_PRONUNCIATION {
@@ -563,7 +643,7 @@ struct Engine {
     voice: Option<String>,
     language: String,
     /// Per voice, the mnemonic espeak spells each phoneme label with.
-    inventories: std::collections::HashMap<String, std::collections::HashMap<Phoneme, String>>,
+    inventories: std::collections::HashMap<String, std::collections::HashMap<Phoneme, Vec<String>>>,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -743,9 +823,11 @@ impl Engine {
         Ok(())
     }
 
-    /// The selected voice's phoneme labels, each with the mnemonic of the
-    /// first engine phoneme that renders as exactly that label.
-    fn inventory(&mut self) -> &std::collections::HashMap<Phoneme, String> {
+    /// The selected voice's phoneme labels, each with the mnemonics of the
+    /// engine phonemes that render as exactly that label, in table order.
+    /// Several can: they differ in what their phoneme programs turn them
+    /// into in context (Russian `V` is ʌ, but `a` before the stress).
+    fn inventory(&mut self) -> &std::collections::HashMap<Phoneme, Vec<String>> {
         let voice = self.voice.clone().expect("a voice is selected");
         let language = &self.language;
         self.inventories.entry(voice).or_insert_with(|| {
@@ -767,7 +849,8 @@ impl Engine {
                 {
                     inventory
                         .entry(phoneme)
-                        .or_insert_with(|| mnemonic.to_owned());
+                        .or_insert_with(Vec::new)
+                        .push(mnemonic.to_owned());
                 }
             }
             inventory
@@ -775,16 +858,20 @@ impl Engine {
     }
 
     /// Each reading as an espeak word pronunciation: its character range of
-    /// `text` and its phones in the selected voice's mnemonics.
+    /// `text` and its phones in the selected voice's mnemonics. `choices`
+    /// says, per reading and phone, which of the label's mnemonics to use
+    /// (missing or out of range: the first).
     fn word_pronunciations(
         &mut self,
         text: &str,
         readings: &[Reading],
+        choices: &[Vec<usize>],
     ) -> Result<Vec<(i32, i32, CString)>, Error> {
         let inventory = self.inventory();
         readings
             .iter()
-            .map(|reading| {
+            .enumerate()
+            .map(|(index, reading)| {
                 let invalid = || {
                     Error::Unlabelable(format!(
                         "reading_invalid:{}..{}",
@@ -797,16 +884,18 @@ impl Engine {
                     chars(reading.end).ok_or_else(invalid)?,
                 );
                 let mut mnemonics = Vec::new();
-                for token in reading.reading.split_whitespace() {
+                for (at, token) in reading.reading.split_whitespace().enumerate() {
                     let (stress, phone) = match token.chars().next() {
                         Some('ˈ') => ("'", &token['ˈ'.len_utf8()..]),
                         Some('ˌ') => (",", &token['ˌ'.len_utf8()..]),
                         _ => ("", token),
                     };
                     let phoneme: Phoneme = phone.parse()?;
-                    let mnemonic = inventory
+                    let mnemonics_of = inventory
                         .get(&phoneme)
                         .ok_or_else(|| Error::Unlabelable(format!("reading_unsayable:{phone}")))?;
+                    let choice = choices.get(index).and_then(|c| c.get(at)).copied();
+                    let mnemonic = &mnemonics_of[choice.filter(|&c| c < mnemonics_of.len()).unwrap_or(0)];
                     mnemonics.push(format!("{stress}{mnemonic}"));
                 }
                 if start >= end || mnemonics.is_empty() {

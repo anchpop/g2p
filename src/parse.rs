@@ -162,8 +162,6 @@ fn parse_impl(raw: &str, language: Option<&str>) -> (Parsed, Vec<(usize, usize)>
     let mut p = Parsed::default();
     let mut word_start = 0usize;
     let mut pending: Option<Stress> = None;
-    let mut current = Stress::None;
-    let mut in_vowel = false;
 
     let mut i = 0;
     while i < chars.len() {
@@ -191,7 +189,6 @@ fn parse_impl(raw: &str, language: Option<&str>) -> (Parsed, Vec<(usize, usize)>
         i += 1;
         if framed && ch == PHONE_SEPARATOR {
             origin.phone += 1;
-            // Do not reset stress: adjacent vowels historically share it.
             continue;
         }
         if "\"().?^-".contains(ch) {
@@ -205,35 +202,27 @@ fn parse_impl(raw: &str, language: Option<&str>) -> (Parsed, Vec<(usize, usize)>
                 i += 1;
             }
             origin.barrier += 1;
-            in_vowel = false;
             continue;
         }
         let before = p.phonemes.len();
         if ch == 'ˈ' {
             origin.barrier += 1;
             pending = Some(Stress::Primary);
-            in_vowel = false;
         } else if ch == 'ˌ' {
             origin.barrier += 1;
             pending = Some(Stress::Secondary);
-            in_vowel = false;
         } else if WORD_BOUNDARIES.contains(ch) {
             if p.phonemes.len() > word_start {
                 p.word_spans.push((word_start, p.phonemes.len()));
             }
             word_start = p.phonemes.len();
             pending = None;
-            current = Stress::None;
-            in_vowel = false;
         } else if is_vowel(ch) {
-            if let Some(s) = pending.take() {
-                current = s;
-            } else if !in_vowel {
-                current = Stress::None;
-            }
-            in_vowel = true;
+            // A stress mark belongs to one syllable nucleus: the first
+            // vowel after it. Later vowels of the run are an offglide
+            // (hoy) or another syllable (día, gehen, стоит), not stressed.
             p.phonemes.push(ch.to_string());
-            p.stress.push(current);
+            p.stress.push(pending.take().unwrap_or(Stress::None));
         } else if CONTINUATIONS.contains(ch) {
             match p.phonemes.last_mut() {
                 Some(last) => last.push(ch),
@@ -248,15 +237,11 @@ fn parse_impl(raw: &str, language: Option<&str>) -> (Parsed, Vec<(usize, usize)>
             match p.phonemes.last_mut() {
                 Some(last) if !starts_with_vowel(last) => last.push(ch),
                 _ => {
-                    in_vowel = false;
-                    current = Stress::None;
                     p.phonemes.push(ch.to_string());
                     p.stress.push(Stress::None);
                 }
             }
         } else {
-            in_vowel = false;
-            current = Stress::None;
             p.phonemes.push(ch.to_string());
             p.stress.push(Stress::None);
         }
@@ -436,10 +421,11 @@ mod tests {
     }
 
     #[test]
-    fn diphthong_second_half_keeps_stress() {
-        // A vowel directly after a stressed vowel is the same nucleus.
+    fn stress_marks_one_vowel() {
+        // The vowel after the mark is the nucleus; the next is an offglide
+        // or another syllable (día, gehen).
         let p = parse("ˈaɪ");
-        assert_eq!(p.stress, vec![Stress::Primary, Stress::Primary]);
+        assert_eq!(p.stress, vec![Stress::Primary, Stress::None]);
     }
 
     #[test]
@@ -601,7 +587,7 @@ mod framed_tests {
                 Stress::None,
                 Stress::Secondary,
                 Stress::Primary,
-                Stress::Primary,
+                Stress::None,
                 Stress::None,
                 Stress::None
             ]
@@ -621,8 +607,8 @@ mod framed_tests {
                 Stress::None,
                 Stress::None,
                 Stress::Primary,
-                Stress::Primary,
-                Stress::Primary
+                Stress::None,
+                Stress::None
             ]
         );
         assert_eq!(framed("a(en)ɪ", "en-us").phonemes, ["a", "ɪ"]);
