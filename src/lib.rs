@@ -416,6 +416,24 @@ pub struct Hints<'a> {
 
 /// [`phonemize`], using what [`Hints`] say about the text.
 pub fn phonemize_with(language: Language, text: &str, hints: &Hints) -> Result<Phonemized, Error> {
+    phonemize_with_boundaries(language, text, hints, &[])
+}
+
+/// Like [`phonemize_with`], but preserve separate consonants when their
+/// original source starts fall on opposite sides of a supplied byte offset.
+/// This lets a caller partition the result into smaller units than the
+/// backend's words (e.g. `sweet-talk`) without losing the second onset.
+/// Unlike [`Hints::words`], these cuts do not change backend segmentation,
+/// require isolated pronunciation, or split an inherently long phone.
+pub fn phonemize_with_boundaries(
+    language: Language,
+    text: &str,
+    hints: &Hints,
+    boundaries: &[usize],
+) -> Result<Phonemized, Error> {
+    if boundaries.iter().any(|&at| !text.is_char_boundary(at)) {
+        return Err(Error::Unlabelable("invalid_phone_boundary".into()));
+    }
     let Hints { readings, words } = *hints;
     let lang = language.code();
     let source = label_source(lang).ok_or_else(|| Error::UnsupportedLanguage(lang.to_string()))?;
@@ -471,7 +489,7 @@ pub fn phonemize_with(language: Language, text: &str, hints: &Hints) -> Result<P
         LabelSource::Thai => thai_phonemized(thai::phonemize(text, words)?),
         LabelSource::Korean => korean_phonemized(korean::phonemize(text)?),
     }?;
-    geminate::merge(&mut result);
+    geminate::merge(&mut result, boundaries);
     attribution::assign(&mut result, text);
     Ok(result)
 }

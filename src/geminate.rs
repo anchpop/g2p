@@ -1,7 +1,7 @@
 //! Shared word-internal consonant length normalization, after typed conversion.
 use crate::{Phoneme, Phonemized, parse};
 
-pub(crate) fn merge(labels: &mut Phonemized) {
+pub(crate) fn merge(labels: &mut Phonemized, cuts: &[usize]) {
     let n = labels.phonemes.len();
     let mut keep = vec![true; n];
     for &(start, end) in &labels.word_spans {
@@ -18,6 +18,13 @@ pub(crate) fn merge(labels: &mut Phonemized) {
                 && !parse::starts_with_vowel(phone.as_str())
                 && !bearer(i)
                 && !bearer(i + 1)
+                && !labels
+                    .phoneme_text_spans
+                    .get(i..=i + 1)
+                    .is_some_and(|pair| {
+                        let (a, b) = (pair[0].0, pair[1].0);
+                        cuts.iter().any(|&at| a.min(b) < at && at <= a.max(b))
+                    })
                 && let Ok(long) = format!("{phone}ː").parse::<Phoneme>()
             {
                 labels.phonemes[i] = long;
@@ -80,7 +87,7 @@ mod tests {
         )
         .unwrap();
         let raw = p.raw.clone();
-        merge(&mut p);
+        merge(&mut p, &[]);
         assert_eq!(
             p.phonemes.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
             [
@@ -94,16 +101,29 @@ mod tests {
     }
 
     #[test]
+    fn cuts_protect_only_pairs_with_distinct_owners() {
+        let mut p = Phonemized::from_ipa_tokens("t t k k tː").unwrap();
+        p.phoneme_text_spans = vec![(0, 2), (3, 4), (4, 5), (5, 6), (6, 9)];
+        merge(&mut p, &[3, 7]);
+        assert_eq!(
+            p.phonemes.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+            ["t", "t", "kː", "tː"]
+        );
+        assert_eq!(p.phoneme_text_spans, [(0, 2), (3, 4), (4, 6), (6, 9)]);
+        assert_eq!(p.word_spans, [(0, 4)]);
+    }
+
+    #[test]
     fn moraic_and_tone_bearing_phones_remain_separate() {
         // An imported utterance span can contain two separate Japanese moras.
         let mut p = Phonemized::from_ipa_tokens("ɯᵝ ɴ ɴ").unwrap();
         let original = p.clone();
-        merge(&mut p);
+        merge(&mut p, &[]);
         assert_eq!(p, original);
         let mut p = Phonemized::from_ipa_tokens("k k").unwrap();
         p.tone = vec![Some(3), Some(3)];
         let original = p.clone();
-        merge(&mut p);
+        merge(&mut p, &[]);
         assert_eq!(p, original);
     }
 
@@ -112,7 +132,7 @@ mod tests {
         for vowel in ["ã", "ẽ", "ĩ", "õ", "ũ", "ä", "ɛ̃", "aː"] {
             let mut labels = Phonemized::from_ipa_tokens(&format!("{vowel} {vowel}")).unwrap();
             let original = labels.clone();
-            merge(&mut labels);
+            merge(&mut labels, &[]);
             assert_eq!(labels, original, "{vowel}");
         }
     }
@@ -162,7 +182,7 @@ mod tests {
                 stressed: true,
             },
         ];
-        merge(&mut p);
+        merge(&mut p, &[]);
         assert_eq!(
             p.stress,
             [
